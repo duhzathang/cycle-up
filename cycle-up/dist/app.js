@@ -27,18 +27,20 @@ const fabrics = [
 ];
 const findMode = (list, id) => list.find(mode => mode.id === id);
 const fabricById = id => fabrics.find(item => item.id === id);
-const fresh = () => ({ cycle: { phase: 'idle' }, nextDry: null, load: null,
+const fresh = () => ({ cycle: { phase: 'idle' }, nextDry: null, load: null, wifi: { name: '', pass: '' },
   prefs: { early: true, complete: true, follow: true, interval: 15, desktop: false }, events: [], alerts: [] });
 
 function migrate(saved) {
   const base = fresh();
   if (!saved || typeof saved !== 'object') return base;
   const previous = saved.cycle || saved.demo || saved.manual || { phase: 'idle' };
-  const phase = ['wash', 'dry', 'wet'].includes(previous.phase) ? previous.phase : 'idle';
+  const phase = ['wash', 'dry', 'wet', 'done'].includes(previous.phase) ? previous.phase : 'idle';
+  const wifi = saved.wifi && typeof saved.wifi === 'object' ? saved.wifi : {};
   return {
     cycle: phase === 'idle' ? { phase: 'idle' } : { ...previous, phase },
     nextDry: saved.nextDry && saved.nextDry.id ? saved.nextDry : null,
     autoFor: typeof saved.autoFor === 'string' ? saved.autoFor : null,
+    wifi: { name: typeof wifi.name === 'string' ? wifi.name : '', pass: typeof wifi.pass === 'string' ? wifi.pass : '' },
     load: fabricById(saved.load) ? saved.load : null,
     prefs: { ...base.prefs, ...(saved.prefs || {}) },
     events: Array.isArray(saved.events) ? saved.events : [],
@@ -150,9 +152,8 @@ function sync() {
     if (current.phase === 'dry' && now >= current.end) {
       record('dry_completed', 'Dry cycle completed', { at: current.end });
       alertUser('complete', 'Drying complete.');
-      state.cycle = { phase: 'idle' };
+      state.cycle = { phase: 'done' };
       state.nextDry = null;
-      pickLoad(state.load);
       changed = true;
       break;
     }
@@ -172,19 +173,25 @@ function sync() {
 
 function renderClock() {
   const current = cycle();
-  const seconds = active() ? Math.max(0, Math.ceil((current.end - Date.now()) / 1000)) : 0;
+  const running = active();
+  const done = current.phase === 'done';
+  const seconds = running ? Math.max(0, Math.ceil((current.end - Date.now()) / 1000)) : 0;
   const load = fabric();
   const suggested = current.phase === 'wet' ? load.dryMinutes : load.washMinutes;
-  get('time').textContent = sensing ? '—' : active() ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : String(suggested);
-  get('timeLabel').textContent = active() ? 'TIME LEFT' : 'SUGGESTED';
-  get('dial').style.setProperty('--progress', (active() ? 100 * Math.max(0, Math.min(1, 1 - (current.end - Date.now()) / (current.end - current.start))) : current.phase === 'wet' ? 100 : 0) + '%');
+  const dial = get('dial');
+  dial.classList.toggle('running', running);
+  dial.classList.toggle('done', done);
+  get('time').textContent = sensing ? '—' : running ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : done ? 'Done' : String(suggested);
+  get('timeLabel').textContent = running ? 'TIME LEFT' : done ? 'FINISHED' : 'SUGGESTED';
+  const progress = running ? 100 * Math.max(0, Math.min(1, 1 - (current.end - Date.now()) / (current.end - current.start))) : done || current.phase === 'wet' ? 100 : 0;
+  dial.style.setProperty('--progress', progress + '%');
   get('statusClock').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
 function showTab() {
   const name = location.hash.slice(1);
-  const tab = ['dashboard', 'history', 'settings'].includes(name) ? name : 'dashboard';
-  for (const id of ['dashboard', 'history', 'settings']) get(id).hidden = id !== tab;
+  const tab = ['dashboard', 'history', 'settings', 'wifi'].includes(name) ? name : 'dashboard';
+  for (const id of ['dashboard', 'history', 'settings', 'wifi']) get(id).hidden = id !== tab;
   document.querySelectorAll('.tabbar a').forEach(link => {
     if (link.getAttribute('href') === '#' + tab) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
@@ -225,6 +232,12 @@ function refresh() {
     get('modeTitle').textContent = load.washMinutes + ' min · ' + wash.name;
     get('hint').textContent = 'Wash for ' + load.washMinutes + ' minutes in ' + wash.water + '.';
     get('modeDescription').textContent = 'The washer read this load as ' + load.name.toLowerCase() + '.';
+  } else if (phase === 'done') {
+    get('badge').textContent = 'Done';
+    get('phase').textContent = 'Cycle finished';
+    get('modeTitle').textContent = load.name;
+    get('hint').textContent = 'Wash and dry are finished.';
+    get('modeDescription').textContent = 'The ring stays red until the next load starts.';
   } else if (phase === 'wash') {
     const queued = state.nextDry || suggestedDry();
     get('badge').textContent = 'Washing';
@@ -246,7 +259,7 @@ function refresh() {
     get('modeDescription').textContent = 'This dry cycle keeps going if you leave.';
   }
   get('washBtn').hidden = active();
-  get('dryBtn').hidden = phase === 'dry' || sensing;
+  get('dryBtn').hidden = phase === 'dry' || phase === 'done' || sensing;
   get('dryBtn').textContent = phase === 'wash' ? 'Dry next' : 'Dry';
   get('washBtn').disabled = sensing;
   get('dryBtn').disabled = sensing;
@@ -270,6 +283,10 @@ function refresh() {
   get('interval').value = state.prefs.interval;
   const desktop = state.prefs.desktop && window.Notification?.permission === 'granted';
   get('desktop').textContent = desktop ? 'Disable browser notifications' : 'Enable browser notifications';
+  const nameInput = get('wifiName');
+  const passInput = get('wifiPass');
+  if (document.activeElement !== nameInput) nameInput.value = state.wifi.name;
+  if (document.activeElement !== passInput) passInput.value = state.wifi.pass;
   renderClock();
 }
 
@@ -313,6 +330,14 @@ function openPicker(kind) {
   get('picker').hidden = false;
 }
 
+get('openSettings').onclick = () => { location.hash = 'wifi'; };
+get('saveWifi').onclick = () => {
+  state.wifi = { name: get('wifiName').value.trim(), pass: get('wifiPass').value };
+  get('wifiStatus').textContent = state.wifi.name
+    ? 'Saved ' + state.wifi.name + '. Enter this when the washer asks for your network.'
+    : 'Enter a network name, then save.';
+  refresh();
+};
 get('washBtn').onclick = () => openPicker('wash');
 get('dryBtn').onclick = () => openPicker('dry');
 get('pickerClose').onclick = closePicker;
