@@ -38,6 +38,7 @@ function migrate(saved) {
   return {
     cycle: phase === 'idle' ? { phase: 'idle' } : { ...previous, phase },
     nextDry: saved.nextDry && saved.nextDry.id ? saved.nextDry : null,
+    autoFor: typeof saved.autoFor === 'string' ? saved.autoFor : null,
     load: fabricById(saved.load) ? saved.load : null,
     prefs: { ...base.prefs, ...(saved.prefs || {}) },
     events: Array.isArray(saved.events) ? saved.events : [],
@@ -68,7 +69,7 @@ function readLoad(replace) {
   sensing = true;
   clearTimeout(senseTimer);
   refresh();
-  senseTimer = setTimeout(() => { sensing = false; refresh(); }, 900);
+  senseTimer = setTimeout(() => { sensing = false; if (!runSuggested()) refresh(); }, 900);
 }
 
 function record(type, text, extra = {}) {
@@ -94,6 +95,18 @@ function start(phase, duration, program, at = Date.now()) {
   const fromWashMs = phase === 'dry' && cycle().phase === 'wash' ? 0 : null;
   state.cycle = { phase, start: at, end: at + duration * minute, warned: false, program: { ...program, minutes: duration } };
   record(phase + '_started', program.name + ' started', { at, fromWashMs, fabric: state.load, program: program.id });
+}
+
+function runSuggested() {
+  if (sensing || cycle().phase !== 'idle' || state.autoFor === state.load) return false;
+  state.autoFor = state.load;
+  const load = fabric();
+  const wash = findMode(washModes, load.washMode);
+  state.nextDry = suggestedDry();
+  start('wash', load.washMinutes, { id: wash.id, name: wash.name, detail: wash.water });
+  sync();
+  refresh();
+  return true;
 }
 
 function choose(kind, minutes, program) {
@@ -211,7 +224,7 @@ function refresh() {
     get('phase').textContent = load.name;
     get('modeTitle').textContent = load.washMinutes + ' min · ' + wash.name;
     get('hint').textContent = 'Wash for ' + load.washMinutes + ' minutes in ' + wash.water + '.';
-    get('modeDescription').textContent = 'The washer read this load as ' + load.name.toLowerCase() + '. Pick a mode and it starts, even if you leave.';
+    get('modeDescription').textContent = 'The washer read this load as ' + load.name.toLowerCase() + '.';
   } else if (phase === 'wash') {
     const queued = state.nextDry || suggestedDry();
     get('badge').textContent = 'Washing';
@@ -274,7 +287,7 @@ function openPicker(kind) {
   const suggested = findMode(modes, suggestedId);
   get('pickerSuggest').textContent = !washing && cycle().phase === 'wash'
     ? 'This starts on its own when the wash ends, even if you leave.'
-    : load.name + ': ' + suggestedMinutes + ' min, ' + (washing ? suggested.water : suggested.heat) + '. It starts as soon as you choose it.';
+    : load.name + ': ' + suggestedMinutes + ' min, ' + (washing ? suggested.water : suggested.heat) + '.';
   get('modeList').replaceChildren(...modes.map(mode => {
     const chosen = mode.id === suggestedId;
     const minutes = chosen ? suggestedMinutes : mode.minutes;
@@ -355,6 +368,6 @@ if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 window.addEventListener('hashchange', showTab);
 showTab();
 if (!state.load) readLoad(false);
-else refresh();
+else { refresh(); runSuggested(); }
 tick();
 setInterval(tick, 1000);
